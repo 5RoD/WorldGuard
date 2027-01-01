@@ -358,8 +358,16 @@ public class WorldGuardBlockListener extends AbstractListener {
             return;
         }
 
-        WorldConfiguration wcfg = getWorldConfig(event.getBlock().getWorld());
         final Material id = event.getBlock().getType();
+        if (id != Material.GRAVEL
+                && id != Material.SAND
+                && id != Material.RED_SAND
+                && id != Material.NETHER_PORTAL
+                && id != Material.LADDER) {
+            return;
+        }
+
+        WorldConfiguration wcfg = getWorldConfig(event.getBlock().getWorld());
 
         if (id == Material.GRAVEL && wcfg.noPhysicsGravel) {
             event.setCancelled(true);

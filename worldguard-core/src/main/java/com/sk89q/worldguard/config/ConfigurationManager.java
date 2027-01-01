@@ -30,6 +30,7 @@ import com.sk89q.worldedit.util.report.Unreported;
 import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 
 /**
@@ -89,6 +90,15 @@ public abstract class ConfigurationManager {
      */
     @Unreported public RegionDriver selectedRegionStoreDriver;
     @Unreported public Map<DriverType, RegionDriver> regionStoreDriverMap;
+    @Unreported private final AtomicLong configVersion = new AtomicLong(1L);
+
+    public long getConfigVersion() {
+        return configVersion.get();
+    }
+
+    public void bumpConfigVersion() {
+        configVersion.incrementAndGet();
+    }
 
     /**
      * Get the folder for storing data files and configuration.

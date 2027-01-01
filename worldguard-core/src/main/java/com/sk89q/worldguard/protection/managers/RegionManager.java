@@ -33,6 +33,7 @@ import com.sk89q.worldguard.protection.managers.index.RegionIndex;
 import com.sk89q.worldguard.protection.managers.storage.DifferenceSaveException;
 import com.sk89q.worldguard.protection.managers.storage.RegionDatabase;
 import com.sk89q.worldguard.protection.managers.storage.StorageException;
+import com.sk89q.worldguard.protection.regions.GlobalProtectedRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionQuery.QueryOption;
 import com.sk89q.worldguard.util.Normal;
@@ -48,6 +49,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
@@ -58,7 +60,16 @@ public final class RegionManager {
     private final RegionDatabase store;
     private final Function<String, ? extends ConcurrentRegionIndex> indexFactory;
     private final FlagRegistry flagRegistry;
-    private ConcurrentRegionIndex index;
+    private volatile ConcurrentRegionIndex index;
+
+    private final Object structureLock = new Object();
+    private final AtomicLong structureVersion = new AtomicLong(1L);
+    private volatile boolean unloaded;
+    private volatile boolean globalOnly;
+    @Nullable
+    private volatile ProtectedRegion cachedGlobalRegion;
+    @Nullable
+    private volatile ApplicableRegionSet cachedGlobalOnlyResultSet;
 
     /**
      * Create a new index.
@@ -76,6 +87,65 @@ public final class RegionManager {
         this.indexFactory = indexFactory;
         this.index = indexFactory.apply(store.getName());
         this.flagRegistry = flagRegistry;
+        refreshStructureState();
+    }
+
+    private void refreshStructureStateLocked() {
+        if (unloaded) {
+            this.cachedGlobalOnlyResultSet = null;
+            this.cachedGlobalRegion = null;
+            this.globalOnly = false;
+            this.structureVersion.incrementAndGet();
+            return;
+        }
+        ConcurrentRegionIndex idx = this.index;
+        ProtectedRegion global = idx.get(ProtectedRegion.GLOBAL_REGION);
+        int sz = idx.size();
+        boolean onlyGlobal = (sz == 0)
+                || (sz == 1 && global instanceof GlobalProtectedRegion && global.getParent() == null);
+        this.cachedGlobalRegion = global;
+        this.cachedGlobalOnlyResultSet = onlyGlobal
+                ? new RegionResultSet(Collections.emptyList(), global, true)
+                : null;
+        this.globalOnly = onlyGlobal;
+        this.structureVersion.incrementAndGet();
+    }
+
+    private void refreshStructureState() {
+        synchronized (structureLock) {
+            refreshStructureStateLocked();
+        }
+    }
+
+    /**
+     * Marks this manager as unloaded so all cached session fast-paths invalidate immediately.
+     */
+    public void markUnloaded() {
+        synchronized (structureLock) {
+            this.unloaded = true;
+            this.cachedGlobalOnlyResultSet = null;
+            this.cachedGlobalRegion = null;
+            this.globalOnly = false;
+            this.structureVersion.incrementAndGet();
+        }
+    }
+
+    public boolean isGlobalOnly() {
+        return globalOnly;
+    }
+
+    public long getStructureVersion() {
+        return structureVersion.get();
+    }
+
+    @Nullable
+    public ProtectedRegion getCachedGlobalRegion() {
+        return cachedGlobalRegion;
+    }
+
+    @Nullable
+    public ApplicableRegionSet getGlobalOnlyResultSet() {
+        return cachedGlobalOnlyResultSet;
     }
 
     /**
@@ -220,7 +290,10 @@ public final class RegionManager {
         ConcurrentRegionIndex newIndex = indexFactory.apply(getName());
         newIndex.addAll(regions);
         newIndex.getAndClearDifference(); // Clear changes
-        this.index = newIndex;
+        synchronized (structureLock) {
+            this.index = newIndex;
+            refreshStructureStateLocked();
+        }
     }
 
     /**
@@ -232,7 +305,15 @@ public final class RegionManager {
      */
     public void addRegion(ProtectedRegion region) {
         checkNotNull(region);
-        index.add(region);
+        synchronized (structureLock) {
+            if (!(region instanceof GlobalProtectedRegion) || region.getParent() != null) {
+                this.cachedGlobalOnlyResultSet = null;
+                this.globalOnly = false;
+                this.structureVersion.incrementAndGet();
+            }
+            index.add(region);
+            refreshStructureStateLocked();
+        }
     }
 
     /**
@@ -289,7 +370,11 @@ public final class RegionManager {
      */
     @Nullable
     public Set<ProtectedRegion> removeRegion(String id, RemovalStrategy strategy) {
-        return index.remove(id, strategy);
+        synchronized (structureLock) {
+            Set<ProtectedRegion> removed = index.remove(id, strategy);
+            refreshStructureStateLocked();
+            return removed;
+        }
     }
 
     /**
@@ -315,9 +400,15 @@ public final class RegionManager {
         checkNotNull(position);
         checkNotNull(option);
 
+        ApplicableRegionSet fast = this.cachedGlobalOnlyResultSet;
+        if (fast != null) {
+            return fast;
+        }
+
+        ConcurrentRegionIndex idx = this.index;
         Set<ProtectedRegion> regions = Sets.newHashSet();
-        index.applyContaining(position, option.createIndexConsumer(regions));
-        return new RegionResultSet(option.constructResult(regions), index.get("__global__"), true);
+        idx.applyContaining(position, option.createIndexConsumer(regions));
+        return new RegionResultSet(option.constructResult(regions), idx.get("__global__"), true);
     }
 
     /**

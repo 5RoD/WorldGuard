@@ -24,8 +24,10 @@ import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.bukkit.WorldGuardPlugin;
 import com.sk89q.worldguard.bukkit.util.PaperInterop;
+import com.sk89q.worldguard.session.AbstractSessionManager;
 import com.sk89q.worldguard.session.MoveType;
 import com.sk89q.worldguard.session.Session;
+import com.sk89q.worldguard.session.SessionManager;
 import io.papermc.lib.PaperLib;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -91,9 +93,25 @@ public class PlayerMoveListener extends AbstractListener {
         }
 
         final Player player = event.getPlayer();
+        SessionManager sessionManager = WorldGuard.getInstance().getPlatform().getSessionManager();
+        if (sessionManager instanceof AbstractSessionManager asm) {
+            Session existing = asm.getIfPresentByUuid(player.getUniqueId());
+            org.bukkit.World toBukkitWorld = to.getWorld();
+            if (existing != null && toBukkitWorld != null && from.getWorld() == toBukkitWorld
+                    && existing.tryFastGlobalMove(
+                            toBukkitWorld.getName(),
+                            to.getX(),
+                            to.getY(),
+                            to.getZ(),
+                            to.getYaw(),
+                            to.getPitch())) {
+                return;
+            }
+        }
+
         LocalPlayer localPlayer = getPlugin().wrapPlayer(player);
 
-        Session session = WorldGuard.getInstance().getPlatform().getSessionManager().get(localPlayer);
+        Session session = sessionManager.get(localPlayer);
         MoveType moveType = MoveType.MOVE;
         if (event.getPlayer().isGliding()) {
             moveType = MoveType.GLIDE;

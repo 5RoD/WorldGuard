@@ -23,6 +23,7 @@ import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.LoadingCache;
+import com.google.common.cache.RemovalNotification;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
@@ -48,6 +49,7 @@ import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiPredicate;
 import java.util.logging.Level;
@@ -68,8 +70,17 @@ public abstract class AbstractSessionManager implements SessionManager {
             .expireAfterWrite(2, TimeUnit.SECONDS)
             .build(CacheLoader.from(tuple -> BYPASS_PERMISSION_TEST.test(tuple.getWorld(), tuple.getPlayer())));
 
-    private final Cache<CacheKey, Session> sessions = CacheBuilder.newBuilder()
+    private final ConcurrentHashMap<UUID, Session> fastSessions = new ConcurrentHashMap<>();
+
+    private final Cache<UUID, Session> sessions = CacheBuilder.newBuilder()
             .expireAfterAccess(SESSION_LIFETIME, TimeUnit.MINUTES)
+            .removalListener((RemovalNotification<UUID, Session> notification) -> {
+                UUID key = notification.getKey();
+                Session value = notification.getValue();
+                if (key != null && value != null) {
+                    fastSessions.remove(key, value);
+                }
+            })
             .build();
 
     private boolean hasCustom = false;
@@ -152,7 +163,7 @@ public abstract class AbstractSessionManager implements SessionManager {
     @Override
     public void resetState(LocalPlayer player) {
         checkNotNull(player, "player");
-        @Nullable Session session = getIfPresentInternal(new CacheKey(player));
+        @Nullable Session session = getIfPresent(player);
         if (session != null) {
             session.resetState(player);
         }
@@ -161,13 +172,26 @@ public abstract class AbstractSessionManager implements SessionManager {
     @Override
     @Nullable
     public Session getIfPresent(LocalPlayer player) {
-        return getIfPresentInternal(new CacheKey(player));
+        checkNotNull(player, "player");
+        @Nullable Session session = sessions.getIfPresent(player.getUniqueId());
+        if (session != null) {
+            session.ensureInitialized(player, this::initializeSession);
+            return session;
+        }
+        return null;
     }
 
-    private Session getIfPresentInternal(CacheKey cacheKey) {
-        @Nullable Session session = sessions.getIfPresent(cacheKey);
-        if (session != null) {
-            session.ensureInitialized(cacheKey.playerRef.get(), this::initializeSession);
+    /**
+     * Allocation-free lookup of an already-initialized session by player UUID.
+     *
+     * @param uuid The player UUID
+     * @return The initialized session, or {@code null} if absent or not yet initialized
+     */
+    @Nullable
+    public Session getIfPresentByUuid(UUID uuid) {
+        checkNotNull(uuid, "uuid");
+        @Nullable Session session = fastSessions.get(uuid);
+        if (session != null && session.isInitialized()) {
             return session;
         }
         return null;
@@ -175,7 +199,12 @@ public abstract class AbstractSessionManager implements SessionManager {
 
     @Override
     public Session get(LocalPlayer player) {
-        Session session = sessions.asMap().computeIfAbsent(new CacheKey(player), (k) -> new Session(this));
+        checkNotNull(player, "player");
+        Session session = sessions.asMap().computeIfAbsent(player.getUniqueId(), k -> {
+            Session created = new Session(this);
+            fastSessions.put(k, created);
+            return created;
+        });
         session.ensureInitialized(player, this::initializeSession);
         return session;
     }

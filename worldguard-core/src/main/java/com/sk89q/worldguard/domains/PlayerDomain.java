@@ -81,6 +81,7 @@ public class PlayerDomain implements Domain, ChangeTracked {
         if (!name.trim().isEmpty()) {
             setDirty(true);
             names.add(name.trim().toLowerCase());
+            DefaultDomain.bumpGlobalMutationVersion();
             // Trim because some names contain spaces (previously valid Minecraft
             // names) and we cannot store these correctly in the SQL storage
             // implementations
@@ -96,6 +97,7 @@ public class PlayerDomain implements Domain, ChangeTracked {
         checkNotNull(uniqueId);
         setDirty(true);
         uniqueIds.add(uniqueId);
+        DefaultDomain.bumpGlobalMutationVersion();
     }
 
     /**
@@ -120,6 +122,7 @@ public class PlayerDomain implements Domain, ChangeTracked {
         checkNotNull(name);
         setDirty(true);
         names.remove(name.trim().toLowerCase());
+        DefaultDomain.bumpGlobalMutationVersion();
     }
 
     /**
@@ -131,6 +134,7 @@ public class PlayerDomain implements Domain, ChangeTracked {
         checkNotNull(uuid);
         setDirty(true);
         uniqueIds.remove(uuid);
+        DefaultDomain.bumpGlobalMutationVersion();
     }
 
     /**
@@ -194,6 +198,7 @@ public class PlayerDomain implements Domain, ChangeTracked {
         setDirty(true);
         uniqueIds.clear();
         names.clear();
+        DefaultDomain.bumpGlobalMutationVersion();
     }
 
     @Override

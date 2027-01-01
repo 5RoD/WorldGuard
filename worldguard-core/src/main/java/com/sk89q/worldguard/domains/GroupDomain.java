@@ -75,6 +75,7 @@ public class GroupDomain implements Domain, ChangeTracked {
         if (!name.trim().isEmpty()) {
             setDirty(true);
             groups.add(name.trim().toLowerCase());
+            DefaultDomain.bumpGlobalMutationVersion();
         }
     }
 
@@ -87,6 +88,7 @@ public class GroupDomain implements Domain, ChangeTracked {
         checkNotNull(name);
         setDirty(true);
         groups.remove(name.trim().toLowerCase());
+        DefaultDomain.bumpGlobalMutationVersion();
     }
 
     @Override
@@ -129,6 +131,7 @@ public class GroupDomain implements Domain, ChangeTracked {
     public void clear() {
         setDirty(true);
         groups.clear();
+        DefaultDomain.bumpGlobalMutationVersion();
     }
 
     @Override

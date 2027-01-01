@@ -114,6 +114,7 @@ public abstract class YamlConfigurationManager extends ConfigurationManager {
         postLoad();
 
         config.setHeader(CONFIG_HEADER);
+        bumpConfigVersion();
     }
 
     public void postLoad() {}

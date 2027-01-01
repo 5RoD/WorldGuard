@@ -56,6 +56,11 @@ public class QueryCache {
         checkNotNull(location);
         checkNotNull(option);
 
+        ApplicableRegionSet fast = manager.getGlobalOnlyResultSet();
+        if (fast != null) {
+            return fast;
+        }
+
         CacheKey key = new CacheKey(location);
         return cache.compute(key, (k, v) -> option.createCache(manager, location, v)).get(option);
     }

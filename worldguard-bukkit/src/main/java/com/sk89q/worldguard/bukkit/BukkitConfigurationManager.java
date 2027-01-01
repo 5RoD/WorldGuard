@@ -56,6 +56,7 @@ public class BukkitConfigurationManager extends YamlConfigurationManager {
     public void load() {
         super.load();
         this.extraStats = getConfig().getBoolean("custom-metrics-charts", true);
+        bumpConfigVersion();
     }
 
     @Override
@@ -72,6 +73,7 @@ public class BukkitConfigurationManager extends YamlConfigurationManager {
     @Override
     public void unload() {
         worlds.clear();
+        bumpConfigVersion();
     }
 
     @Override

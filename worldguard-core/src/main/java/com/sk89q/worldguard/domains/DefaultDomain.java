@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -47,8 +48,18 @@ import static com.google.common.base.Preconditions.checkNotNull;
  */
 public class DefaultDomain implements Domain, ChangeTracked {
 
+    private static final AtomicLong MUTATION_VERSION = new AtomicLong(1L);
+
     private PlayerDomain playerDomain = new PlayerDomain();
     private GroupDomain groupDomain = new GroupDomain();
+
+    public static long getGlobalMutationVersion() {
+        return MUTATION_VERSION.get();
+    }
+
+    public static void bumpGlobalMutationVersion() {
+        MUTATION_VERSION.incrementAndGet();
+    }
 
     /**
      * Create a new domain.
@@ -83,6 +94,7 @@ public class DefaultDomain implements Domain, ChangeTracked {
     public void setPlayerDomain(PlayerDomain playerDomain) {
         checkNotNull(playerDomain);
         this.playerDomain = new PlayerDomain(playerDomain);
+        bumpGlobalMutationVersion();
     }
 
     /**
@@ -102,6 +114,7 @@ public class DefaultDomain implements Domain, ChangeTracked {
     public void setGroupDomain(GroupDomain groupDomain) {
         checkNotNull(groupDomain);
         this.groupDomain = new GroupDomain(groupDomain);
+        bumpGlobalMutationVersion();
     }
 
     /**
@@ -264,6 +277,7 @@ public class DefaultDomain implements Domain, ChangeTracked {
     public void clear() {
         playerDomain.clear();
         groupDomain.clear();
+        bumpGlobalMutationVersion();
     }
 
     public void removeAll() {

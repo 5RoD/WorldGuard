@@ -162,6 +162,7 @@ public class RegionContainerImpl {
                 }
 
                 mapping.remove(normal);
+                manager.markUnloaded();
                 failingSaves.remove(manager);
             }
 
@@ -183,6 +184,7 @@ public class RegionContainerImpl {
                 } catch (StorageException e) {
                     log.log(Level.WARNING, "Failed to save the region data for '" + name + "' while unloading the data for all worlds", e);
                 }
+                manager.markUnloaded();
             }
 
             mapping.clear();

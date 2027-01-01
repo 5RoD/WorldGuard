@@ -33,10 +33,17 @@ import com.sk89q.worldguard.util.Normal;
 import java.awt.geom.Area;
 import java.awt.geom.Line2D;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import javax.annotation.Nullable;
@@ -55,6 +62,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
 
     public static final String GLOBAL_REGION = "__global__";
     private static final Pattern VALID_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_,'\\-\\+/]{1,}$");
+    private static final AtomicLong MUTATION_SEQ = new AtomicLong(1L);
 
     protected BlockVector3 min;
     protected BlockVector3 max;
@@ -65,8 +73,432 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
     private ProtectedRegion parent;
     private DefaultDomain owners = new DefaultDomain();
     private DefaultDomain members = new DefaultDomain();
-    private ConcurrentMap<Flag<?>, Object> flags = new ConcurrentHashMap<>();
+    private volatile ConcurrentMap<Flag<?>, Object> flags = new VersionedFlagMap(new ConcurrentHashMap<>());
+    private volatile long mutationVersion = 1L;
     private boolean dirty = true;
+
+    public long getMutationVersion() {
+        return mutationVersion;
+    }
+
+    private void bumpMutationVersion() {
+        this.mutationVersion = MUTATION_SEQ.incrementAndGet();
+    }
+
+    /**
+     * ConcurrentMap wrapper ensuring every direct mutation through {@link #getFlags()}
+     * (including {@code put}, {@code remove}, {@code replace}, {@code compute*}, {@code merge},
+     * {@code clear}, view collections, and {@code Entry.setValue}) bumps {@link #mutationVersion}.
+     */
+    private final class VersionedFlagMap implements ConcurrentMap<Flag<?>, Object> {
+        private final ConcurrentMap<Flag<?>, Object> delegate;
+
+        private VersionedFlagMap(ConcurrentMap<Flag<?>, Object> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public int size() {
+            return delegate.size();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return delegate.isEmpty();
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return delegate.containsKey(key);
+        }
+
+        @Override
+        public boolean containsValue(Object value) {
+            return delegate.containsValue(value);
+        }
+
+        @Override
+        public Object get(Object key) {
+            return delegate.get(key);
+        }
+
+        @Override
+        public Object put(Flag<?> key, Object value) {
+            try {
+                return delegate.put(key, value);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public Object remove(Object key) {
+            try {
+                return delegate.remove(key);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public void putAll(Map<? extends Flag<?>, ?> m) {
+            try {
+                delegate.putAll(m);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public void clear() {
+            try {
+                delegate.clear();
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public Object putIfAbsent(Flag<?> key, Object value) {
+            try {
+                return delegate.putIfAbsent(key, value);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean remove(Object key, Object value) {
+            try {
+                return delegate.remove(key, value);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean replace(Flag<?> key, Object oldValue, Object newValue) {
+            try {
+                return delegate.replace(key, oldValue, newValue);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public Object replace(Flag<?> key, Object value) {
+            try {
+                return delegate.replace(key, value);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public void replaceAll(BiFunction<? super Flag<?>, ? super Object, ?> function) {
+            try {
+                delegate.replaceAll(function);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public Object computeIfAbsent(Flag<?> key, Function<? super Flag<?>, ?> mappingFunction) {
+            Object existing = delegate.get(key);
+            if (existing != null) {
+                return existing;
+            }
+            try {
+                return delegate.computeIfAbsent(key, mappingFunction);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public Object computeIfPresent(Flag<?> key, BiFunction<? super Flag<?>, ? super Object, ?> remappingFunction) {
+            try {
+                return delegate.computeIfPresent(key, remappingFunction);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public Object compute(Flag<?> key, BiFunction<? super Flag<?>, ? super Object, ?> remappingFunction) {
+            try {
+                return delegate.compute(key, remappingFunction);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public Object merge(Flag<?> key, Object value, BiFunction<? super Object, ? super Object, ?> remappingFunction) {
+            try {
+                return delegate.merge(key, value, remappingFunction);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public void forEach(BiConsumer<? super Flag<?>, ? super Object> action) {
+            delegate.forEach(action);
+        }
+
+        @Override
+        public Object getOrDefault(Object key, Object defaultValue) {
+            return delegate.getOrDefault(key, defaultValue);
+        }
+
+        @Override
+        public Set<Flag<?>> keySet() {
+            return new VersionedSet<>(delegate.keySet());
+        }
+
+        @Override
+        public Collection<Object> values() {
+            return new VersionedCollection<>(delegate.values());
+        }
+
+        @Override
+        public Set<Entry<Flag<?>, Object>> entrySet() {
+            return new VersionedEntrySet(delegate.entrySet());
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o == this || delegate.equals(o);
+        }
+
+        @Override
+        public int hashCode() {
+            return delegate.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return delegate.toString();
+        }
+    }
+
+    private class VersionedCollection<E> implements Collection<E> {
+        protected final Collection<E> delegate;
+
+        private VersionedCollection(Collection<E> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public int size() {
+            return delegate.size();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return delegate.isEmpty();
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            return delegate.contains(o);
+        }
+
+        @Override
+        public Iterator<E> iterator() {
+            return new VersionedIterator<>(delegate.iterator());
+        }
+
+        @Override
+        public Object[] toArray() {
+            return delegate.toArray();
+        }
+
+        @Override
+        public <T> T[] toArray(T[] a) {
+            return delegate.toArray(a);
+        }
+
+        @Override
+        public boolean add(E e) {
+            try {
+                return delegate.add(e);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean remove(Object o) {
+            try {
+                return delegate.remove(o);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean containsAll(Collection<?> c) {
+            return delegate.containsAll(c);
+        }
+
+        @Override
+        public boolean addAll(Collection<? extends E> c) {
+            try {
+                return delegate.addAll(c);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean removeAll(Collection<?> c) {
+            try {
+                return delegate.removeAll(c);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean removeIf(Predicate<? super E> filter) {
+            try {
+                return delegate.removeIf(filter);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean retainAll(Collection<?> c) {
+            try {
+                return delegate.retainAll(c);
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public void clear() {
+            try {
+                delegate.clear();
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o == this || delegate.equals(o);
+        }
+
+        @Override
+        public int hashCode() {
+            return delegate.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return delegate.toString();
+        }
+    }
+
+    private final class VersionedSet<E> extends VersionedCollection<E> implements Set<E> {
+        private VersionedSet(Set<E> delegate) {
+            super(delegate);
+        }
+    }
+
+    private final class VersionedEntrySet extends VersionedCollection<Map.Entry<Flag<?>, Object>>
+            implements Set<Map.Entry<Flag<?>, Object>> {
+        private VersionedEntrySet(Set<Map.Entry<Flag<?>, Object>> delegate) {
+            super(delegate);
+        }
+
+        @Override
+        public Iterator<Map.Entry<Flag<?>, Object>> iterator() {
+            Iterator<Map.Entry<Flag<?>, Object>> base = delegate.iterator();
+            return new Iterator<>() {
+                @Override
+                public boolean hasNext() {
+                    return base.hasNext();
+                }
+
+                @Override
+                public Map.Entry<Flag<?>, Object> next() {
+                    Map.Entry<Flag<?>, Object> entry = base.next();
+                    return new Map.Entry<>() {
+                        @Override
+                        public Flag<?> getKey() {
+                            return entry.getKey();
+                        }
+
+                        @Override
+                        public Object getValue() {
+                            return entry.getValue();
+                        }
+
+                        @Override
+                        public Object setValue(Object value) {
+                            try {
+                                return entry.setValue(value);
+                            } finally {
+                                bumpMutationVersion();
+                            }
+                        }
+
+                        @Override
+                        public boolean equals(Object o) {
+                            return o == this || entry.equals(o);
+                        }
+
+                        @Override
+                        public int hashCode() {
+                            return entry.hashCode();
+                        }
+                    };
+                }
+
+                @Override
+                public void remove() {
+                    try {
+                        base.remove();
+                    } finally {
+                        bumpMutationVersion();
+                    }
+                }
+            };
+        }
+    }
+
+    private final class VersionedIterator<E> implements Iterator<E> {
+        private final Iterator<E> delegate;
+
+        private VersionedIterator(Iterator<E> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return delegate.hasNext();
+        }
+
+        @Override
+        public E next() {
+            return delegate.next();
+        }
+
+        @Override
+        public void remove() {
+            try {
+                delegate.remove();
+            } finally {
+                bumpMutationVersion();
+            }
+        }
+    }
 
     /**
      * Construct a new instance of this region.
@@ -173,6 +605,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
     public void setPriority(int priority) {
         setDirty(true);
         this.priority = priority;
+        bumpMutationVersion();
     }
 
     /**
@@ -197,6 +630,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
 
         if (parent == null) {
             this.parent = null;
+            bumpMutationVersion();
             return;
         }
 
@@ -213,6 +647,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
         }
 
         this.parent = parent;
+        bumpMutationVersion();
     }
 
     /**
@@ -221,6 +656,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
     public void clearParent() {
         setDirty(true);
         this.parent = null;
+        bumpMutationVersion();
     }
 
     /**
@@ -241,6 +677,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
         checkNotNull(owners);
         setDirty(true);
         this.owners = new DefaultDomain(owners);
+        bumpMutationVersion();
     }
 
     /**
@@ -262,6 +699,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
         checkNotNull(members);
         setDirty(true);
         this.members = new DefaultDomain(members);
+        bumpMutationVersion();
     }
 
     /**
@@ -441,6 +879,7 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
         } else {
             flags.put(flag, val);
         }
+        bumpMutationVersion();
     }
 
     /**
@@ -463,7 +902,8 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
         checkNotNull(flags);
 
         setDirty(true);
-        this.flags = new ConcurrentHashMap<>(flags);
+        this.flags = new VersionedFlagMap(new ConcurrentHashMap<>(flags));
+        bumpMutationVersion();
     }
 
     /**
@@ -686,6 +1126,9 @@ public abstract class ProtectedRegion implements ChangeTracked, Comparable<Prote
         this.dirty = dirty;
         owners.setDirty(dirty);
         members.setDirty(dirty);
+        if (dirty) {
+            bumpMutationVersion();
+        }
     }
 
     @Override
